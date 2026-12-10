@@ -1,0 +1,86 @@
+name: Build Makani 3D APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Extract project & build native bridge
+        run: |
+          for f in *.zip; do unzip -o "$f" -x ".github/*"; done
+          npm install --legacy-peer-deps
+          npm run build:bridge
+
+      - name: Setup Capacitor Android & custom icon
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          if [ -d "android_icons" ]; then
+            cp -rf android_icons/* android/app/src/main/res/
+            mkdir -p android/app/src/main/res/mipmap-anydpi-v26
+            cat << 'ICONEOF' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          ICONEOF
+            cp android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          fi
+
+      - name: Inject GPS & network permissions into AndroidManifest.xml
+        run: |
+          node << 'EOF'
+          const fs = require("fs");
+          const p = "android/app/src/main/AndroidManifest.xml";
+          let xml = fs.readFileSync(p, "utf8");
+          const perms = [
+            "android.permission.INTERNET",
+            "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.WAKE_LOCK"
+          ];
+          for (const perm of perms) {
+            if (!xml.includes(perm)) {
+              xml = xml.replace("<application", `    <uses-permission android:name="${perm}" />\n    <application`);
+            }
+          }
+          if (!xml.includes("android.hardware.location.gps")) {
+            xml = xml.replace("<application", `    <uses-feature android:name="android.hardware.location.gps" android:required="false" />\n    <application`);
+          }
+          fs.writeFileSync(p, xml, "utf8");
+          EOF
+
+      - name: Build Android APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Makani 3D APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Makani3D-Official-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
